@@ -495,11 +495,14 @@ internal class WebVideoMapper(
         return out
     }
 
-    fun parseVideoCards(arr: JSONArray): List<VideoCard> {
+    fun parseVideoCards(
+        arr: JSONArray,
+        useRecommendationIdAsAid: Boolean = false,
+    ): List<VideoCard> {
         val out = ArrayList<VideoCard>(arr.length())
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            parseVideoCard(obj, index = i)?.let { out += it }
+            parseVideoCard(obj, index = i, useRecommendationIdAsAid = useRecommendationIdAsAid)?.let { out += it }
         }
         return out
     }
@@ -507,6 +510,7 @@ internal class WebVideoMapper(
     private fun parseVideoCard(
         obj: JSONObject,
         index: Int,
+        useRecommendationIdAsAid: Boolean,
     ): VideoCard? {
         val bvid = obj.optString("bvid", "").trim()
         if (bvid.isBlank()) return null
@@ -516,10 +520,12 @@ internal class WebVideoMapper(
         val durationSec = parseDurationSec(obj) ?: 0
         val rawProgressSec = obj.optLong("progress", 0L)
         val progressFinished = rawProgressSec < 0L || (durationSec > 0 && rawProgressSec >= durationSec.toLong())
+        val recommendationAid =
+            if (useRecommendationIdAsAid && obj.optString("goto") == "av") obj.optLong("id").takeIf { it > 0 } else null
         return VideoCard(
             bvid = bvid,
             cid = obj.optLong("cid").takeIf { it > 0 },
-            aid = obj.optLong("aid").takeIf { it > 0 },
+            aid = obj.optLong("aid").takeIf { it > 0 } ?: recommendationAid,
             title = obj.optString("title", "").trim().ifBlank { "视频 ${index + 1}" },
             coverUrl = obj.optString("pic", obj.optString("cover", "")).trim(),
             durationSec = durationSec,

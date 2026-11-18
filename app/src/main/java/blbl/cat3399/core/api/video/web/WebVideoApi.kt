@@ -89,24 +89,23 @@ internal class WebVideoApi(
     }
 
     override suspend fun recommend(request: VideoRecommendRequest): VideoRecommendPage {
-        val keys = transport.ensureWbiKeys()
-        val url =
-            transport.signedWbiUrl(
-                path = "/x/web-interface/wbi/index/top/feed/rcmd",
-                params =
+        val json =
+            transport.getJson(
+                url = RECOMMEND_URL,
+                headers =
                     mapOf(
-                        "ps" to request.ps.toString(),
-                        "fresh_idx" to request.freshIdx.toString(),
-                        "fresh_idx_1h" to request.freshIdx.toString(),
-                        "fetch_row" to request.fetchRow.toString(),
-                        "feed_version" to "V8",
+                        "Accept" to "*/*",
+                        "Accept-Language" to "zh-CN,zh;q=0.9",
+                        "DNT" to "1",
                     ),
-                keys = keys,
+                noCookies = false, // Let OkHttp's CookieStore apply domain, path, and expiry rules.
             )
-        val json = transport.getJson(url)
         checkApiCode(json)
         val itemsJson = json.optJSONObject("data")?.optJSONArray("item") ?: JSONArray()
-        val items = withContext(Dispatchers.Default) { mapper.parseVideoCards(itemsJson) }
+        val items =
+            withContext(Dispatchers.Default) {
+                mapper.parseVideoCards(itemsJson, useRecommendationIdAsAid = true)
+            }
         AppLog.d(TAG, "recommend source=${source.prefValue} items=${items.size}")
         return VideoRecommendPage(source = source, request = request, items = items)
     }
@@ -535,6 +534,7 @@ internal class WebVideoApi(
 
     companion object {
         private const val TAG = "WebVideoApi"
+        private const val RECOMMEND_URL = "https://api.bilibili.com/x/web-interface/index/top/rcmd?fresh_type=3"
         private const val PLAYER_INFO_ORIGIN = "https://www.bilibili.com"
     }
 }

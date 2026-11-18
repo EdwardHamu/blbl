@@ -11,6 +11,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import blbl.cat3399.R
 import blbl.cat3399.core.api.BiliApi
+import blbl.cat3399.core.api.BiliApiSource
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.model.VideoCard
 import blbl.cat3399.core.net.BiliClient
@@ -494,6 +495,9 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
 
     private suspend fun fetchVisiblePage(key: PagingKey): FetchedPage {
         val ps = 24
+        val isWebRecommendation =
+            source == SRC_RECOMMEND && BiliApiSource.fromPrefValue(BiliClient.prefs.apiSource) == BiliApiSource.WEB
+        var emptyWebBatches = 0
         var currentKey = key
         while (true) {
             val rawPage = fetchRawPage(currentKey, ps)
@@ -504,6 +508,10 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
                     nextKey = rawPage.nextKey,
                     hasMore = rawPage.hasMore,
                 )
+            }
+            // The Web endpoint has no page cursor; avoid looping on repeated or hidden batches.
+            if (isWebRecommendation && ++emptyWebBatches >= MAX_EMPTY_WEB_RECOMMEND_BATCHES) {
+                return rawPage.copy(items = emptyList(), hasMore = false)
             }
             currentKey = rawPage.nextKey
         }
@@ -589,6 +597,8 @@ class VideoGridFragment : Fragment(), RefreshKeyHandler, TabSwitchFocusTarget {
         private const val ARG_SOURCE = "source"
         private const val ARG_RID = "rid"
         private const val ARG_SEARCH_KEYWORD = "search_keyword"
+
+        private const val MAX_EMPTY_WEB_RECOMMEND_BATCHES = 2
 
         const val SRC_RECOMMEND = "recommend"
         const val SRC_POPULAR = "popular"
