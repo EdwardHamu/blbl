@@ -57,6 +57,15 @@ import kotlin.math.roundToLong
 
 object BiliApi {
     private const val TAG = "BiliApi"
+    private const val DYNAMIC_PORTAL_LOCALE_JSON =
+        """{"c_locale":{"language":"zh","script":"Hans"},"always_translate":false}"""
+    private const val DYNAMIC_PORTAL_DEVICE_REQ_JSON =
+        """{"platform":"web","device":"pc","spmid":"333.1365","mobi_app":"web_cn"}"""
+    private val DYNAMIC_WEB_HEADERS =
+        mapOf(
+            "Origin" to "https://t.bilibili.com",
+            "Referer" to "https://t.bilibili.com/",
+        )
     private const val DYNAMIC_HOST_FEED_CONSUME_FEATURES =
         "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,decorationCard,onlyfansAssetsV2," +
             "forwardListHidden,ugcDelete,onlyfansQaCard,commentsNewVersion,avatarAutoTheme," +
@@ -1830,33 +1839,172 @@ object BiliApi {
         }
     }
 
-    suspend fun dynamicRecentUpdateUpMids(): Set<Long> {
-        val json =
-            BiliClient.getJson(
-                "https://api.bilibili.com/x/polymer/web-dynamic/v1/portal",
-                headers = mapOf("Referer" to "https://www.bilibili.com/"),
+    data class DynamicUpListPage(
+        val items: List<Following>,
+        val recentUpdateMids: Set<Long>,
+        val nextOffset: String?,
+        val hasMore: Boolean,
+    )
+
+    internal interface DynamicJsonObj {
+        fun optInt(name: String, fallback: Int = 0): Int
+
+        fun optLong(name: String, fallback: Long = 0L): Long
+
+        fun optString(name: String, fallback: String = ""): String
+
+        fun optBoolean(name: String, fallback: Boolean = false): Boolean
+
+        fun optObj(name: String): DynamicJsonObj?
+
+        fun optArr(name: String): DynamicJsonArr?
+    }
+
+    internal interface DynamicJsonArr {
+        fun length(): Int
+
+        fun optObj(index: Int): DynamicJsonObj?
+    }
+
+    private class OrgJsonObj(
+        private val raw: JSONObject,
+    ) : DynamicJsonObj {
+        override fun optInt(name: String, fallback: Int): Int = raw.optInt(name, fallback)
+
+        override fun optLong(name: String, fallback: Long): Long = raw.optLong(name, fallback)
+
+        override fun optString(name: String, fallback: String): String = raw.optString(name, fallback)
+
+        override fun optBoolean(name: String, fallback: Boolean): Boolean = raw.optBoolean(name, fallback)
+
+        override fun optObj(name: String): DynamicJsonObj? = raw.optJSONObject(name)?.let(::OrgJsonObj)
+
+        override fun optArr(name: String): DynamicJsonArr? = raw.optJSONArray(name)?.let(::OrgJsonArr)
+    }
+
+    private class OrgJsonArr(
+        private val raw: JSONArray,
+    ) : DynamicJsonArr {
+        override fun length(): Int = raw.length()
+
+        override fun optObj(index: Int): DynamicJsonObj? = raw.optJSONObject(index)?.let(::OrgJsonObj)
+    }
+
+    private fun parseDynamicUpMid(obj: DynamicJsonObj): Long {
+        val fromText = obj.optString("mid", "").trim().toLongOrNull()
+        if (fromText != null && fromText > 0L) return fromText
+        return obj.optLong("mid", 0L)
+    }
+
+    private fun parseDynamicUpListItems(itemsArray: DynamicJsonArr?): Pair<List<Following>, Set<Long>> {
+        if (itemsArray == null) return emptyList<Following>() to emptySet()
+        val items = ArrayList<Following>(itemsArray.length())
+        val updatedMids = LinkedHashSet<Long>(itemsArray.length())
+        for (i in 0 until itemsArray.length()) {
+            val obj = itemsArray.optObj(i) ?: continue
+            val mid = parseDynamicUpMid(obj)
+            if (mid <= 0L) continue
+            val name = obj.optString("uname", "")
+            val avatarUrl = obj.optString("face", "").takeIf { it.isNotBlank() }
+            if (obj.optBoolean("has_update", false)) {
+                updatedMids.add(mid)
+            }
+            items.add(
+                Following(
+                    mid = mid,
+                    name = name,
+                    avatarUrl = avatarUrl,
+                ),
             )
+        }
+        return items to updatedMids
+    }
+
+    internal fun parseDynamicUpListPortalResponse(json: DynamicJsonObj): DynamicUpListPage {
         val code = json.optInt("code", 0)
         if (code != 0) {
             val msg = json.optString("message", json.optString("msg", ""))
             throw BiliApiException(apiCode = code, apiMessage = msg)
         }
-        val data = json.optJSONObject("data") ?: JSONObject()
-        val upList =
-            data.optJSONObject("up_list")?.optJSONArray("items")
-                ?: data.optJSONArray("up_list")
-                ?: JSONArray()
-        return withContext(Dispatchers.Default) {
-            val mids = LinkedHashSet<Long>(upList.length())
-            for (i in 0 until upList.length()) {
-                val obj = upList.optJSONObject(i) ?: continue
-                if (!obj.optBoolean("has_update", false)) continue
-                val mid = obj.optLong("mid", 0L)
-                if (mid > 0L) mids.add(mid)
-            }
-            AppLog.d(TAG, "dynamicRecentUpdateUpMids upList=${upList.length()} updated=${mids.size}")
-            mids
+        val data = json.optObj("data")
+        val upListObj = data?.optObj("up_list")
+        val itemsArray = upListObj?.optArr("items") ?: data?.optArr("up_list")
+        val offset = upListObj?.optString("offset", "")?.takeIf { it.isNotBlank() }
+        val hasMore = offset != null && upListObj.optBoolean("has_more", true)
+        val (items, updatedMids) = parseDynamicUpListItems(itemsArray)
+        return DynamicUpListPage(
+            items = items,
+            recentUpdateMids = updatedMids,
+            nextOffset = offset,
+            hasMore = hasMore,
+        )
+    }
+
+    internal fun parseDynamicUpListMoreResponse(json: DynamicJsonObj): DynamicUpListPage {
+        val code = json.optInt("code", 0)
+        if (code != 0) {
+            val msg = json.optString("message", json.optString("msg", ""))
+            throw BiliApiException(apiCode = code, apiMessage = msg)
         }
+        val data = json.optObj("data")
+        val itemsArray = data?.optArr("items")
+        val offset = data?.optString("offset", "")?.takeIf { it.isNotBlank() }
+        val hasMore = (data?.optBoolean("has_more", false) == true) && offset != null
+        val (items, updatedMids) = parseDynamicUpListItems(itemsArray)
+        return DynamicUpListPage(
+            items = items,
+            recentUpdateMids = updatedMids,
+            nextOffset = offset,
+            hasMore = hasMore,
+        )
+    }
+
+    suspend fun dynamicUpListPortal(): DynamicUpListPage {
+        val url =
+            BiliClient.withQuery(
+                "https://api.bilibili.com/x/polymer/web-dynamic/v1/portal",
+                linkedMapOf(
+                    "up_list_more" to "1",
+                    "web_location" to "333.1365",
+                    "x-bili-locale-json" to DYNAMIC_PORTAL_LOCALE_JSON,
+                    "x-bili-device-req-json" to DYNAMIC_PORTAL_DEVICE_REQ_JSON,
+                ),
+            )
+        val json = BiliClient.getJson(url, headers = DYNAMIC_WEB_HEADERS)
+        return withContext(Dispatchers.Default) {
+            val page = parseDynamicUpListPortalResponse(OrgJsonObj(json))
+            AppLog.d(
+                TAG,
+                "dynamicUpListPortal items=${page.items.size} updated=${page.recentUpdateMids.size} hasMore=${page.hasMore}",
+            )
+            page
+        }
+    }
+
+    suspend fun dynamicUpListMore(offset: String): DynamicUpListPage {
+        val safeOffset = offset.takeIf { it.isNotBlank() } ?: error("offset required")
+        val url =
+            BiliClient.withQuery(
+                "https://api.bilibili.com/x/polymer/web-dynamic/v1/uplist",
+                linkedMapOf(
+                    "offset" to safeOffset,
+                    "platform" to "web",
+                    "web_location" to "333.1365",
+                ),
+            )
+        val json = BiliClient.getJson(url, headers = DYNAMIC_WEB_HEADERS)
+        return withContext(Dispatchers.Default) {
+            val page = parseDynamicUpListMoreResponse(OrgJsonObj(json))
+            AppLog.d(
+                TAG,
+                "dynamicUpListMore items=${page.items.size} updated=${page.recentUpdateMids.size} hasMore=${page.hasMore}",
+            )
+            page
+        }
+    }
+
+    suspend fun dynamicRecentUpdateUpMids(): Set<Long> {
+        return dynamicUpListPortal().recentUpdateMids
     }
 
     suspend fun consumeDynamicRecentUpdate(hostMid: Long) {

@@ -44,8 +44,6 @@ import blbl.cat3399.ui.BackPressHandler
 import blbl.cat3399.ui.RefreshKeyHandler
 import blbl.cat3399.ui.SidebarFocusHost
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
@@ -73,13 +71,12 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
     private var dynamicGridController: DpadGridController? = null
 
     private var userMid: Long = 0L
-    private var followPage: Int = 1
+    private var followNextOffset: String? = null
     private var followIsLoadingMore: Boolean = false
     private var followEndReached: Boolean = false
     private var followRequestToken: Int = 0
-    private var currentFollowingListOrder: String = BiliClient.prefs.followingListOrder
     private var currentRecentUpdatePriorityEnabled: Boolean = BiliClient.prefs.dynamicFollowingRecentUpdateDotEnabled
-    private var recentUpdatePriorityMids: Set<Long> = emptySet()
+    private val recentUpdatePriorityMids = HashSet<Long>()
     private val consumingRecentUpdateMids = HashSet<Long>()
     private val consumedRecentUpdateMids = HashSet<Long>()
     private val loadedFollowMids = HashSet<Long>()
@@ -355,11 +352,10 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
         if (userMid <= 0) return
 
         loadedFollowMids.clear()
-        currentFollowingListOrder = BiliClient.prefs.followingListOrder
         currentRecentUpdatePriorityEnabled = BiliClient.prefs.dynamicFollowingRecentUpdateDotEnabled
-        recentUpdatePriorityMids = emptySet()
+        recentUpdatePriorityMids.clear()
         consumedRecentUpdateMids.clear()
-        followPage = 1
+        followNextOffset = null
         followEndReached = false
         followIsLoadingMore = false
         followingListController?.clearPendingFocusAfterLoadMore()
@@ -370,39 +366,25 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
 
         followIsLoadingMore = true
         try {
-            val res =
-                coroutineScope {
-                    val recentUpdateDeferred =
-                        if (currentRecentUpdatePriorityEnabled) {
-                            async {
-                                runCatching { BiliApi.dynamicRecentUpdateUpMids() }
-                                    .onFailure { AppLog.w("Dynamic", "load recent update up list failed", it) }
-                                    .getOrElse { emptySet() }
-                            }
-                        } else {
-                            null
-                        }
-                    val followingPage =
-                        BiliApi.followingsPage(vmid = userMid, pn = followPage, ps = 50, order = currentFollowingListOrder)
-                    recentUpdatePriorityMids = recentUpdateDeferred?.await().orEmpty()
-                    followingPage
-                }
+            val res = BiliApi.dynamicUpListPortal()
             if (token != followRequestToken) return
 
+            recentUpdatePriorityMids.addAll(res.recentUpdateMids)
             val filtered = res.items.filter { loadedFollowMids.add(it.mid) }
+            followNextOffset = res.nextOffset
+            followEndReached = !res.hasMore || res.nextOffset.isNullOrBlank()
             if (filtered.isEmpty()) {
-                followEndReached = true
-                context?.let { AppToast.show(it, "暂无关注") }
+                if (followEndReached) {
+                    context?.let { AppToast.show(it, "暂无关注") }
+                }
                 return
             }
 
             baseFollowings = filtered
             renderFollowings()
-            followPage += 1
-            followEndReached = !res.hasMore
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
-            AppLog.e("Dynamic", "load followings failed page=$followPage", t)
+            AppLog.e("Dynamic", "load dynamic up list portal failed", t)
             context?.let { AppToast.show(it, getString(R.string.error_following_load_retry)) }
         } finally {
             if (token == followRequestToken) {
@@ -414,21 +396,29 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
     private fun loadMoreFollowings() {
         if (followIsLoadingMore || followEndReached) return
         if (userMid <= 0) return
+        val offset =
+            followNextOffset?.takeIf { it.isNotBlank() } ?: run {
+                followEndReached = true
+                return
+            }
         val token = followRequestToken
-        val targetPage = followPage.coerceAtLeast(1)
         followIsLoadingMore = true
         viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val res = BiliApi.followingsPage(vmid = userMid, pn = targetPage, ps = 50, order = currentFollowingListOrder)
+                val res = BiliApi.dynamicUpListMore(offset = offset)
                 if (token != followRequestToken) return@launch
 
+                recentUpdatePriorityMids.addAll(res.recentUpdateMids)
                 val filtered = res.items.filter { loadedFollowMids.add(it.mid) }
                 if (filtered.isNotEmpty()) {
                     baseFollowings = baseFollowings + filtered
                     renderFollowings()
+                } else if (res.recentUpdateMids.isNotEmpty()) {
+                    renderFollowings()
                 }
-                followPage = targetPage + 1
-                followEndReached = !res.hasMore
+                val next = res.nextOffset?.takeIf { it.isNotBlank() }
+                followNextOffset = next
+                followEndReached = !res.hasMore || next == null || next == offset
                 _binding?.let { b ->
                     b.recyclerFollowing.postIfAlive(isAlive = { _binding === b && isResumed }) {
                         followingListController?.consumePendingFocusAfterLoadMore()
@@ -436,7 +426,7 @@ class DynamicFragment : Fragment(), RefreshKeyHandler, BackPressHandler {
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                AppLog.e("Dynamic", "load followings failed page=$targetPage", t)
+                AppLog.e("Dynamic", "load dynamic up list more failed offset=${offset.take(12)}", t)
             } finally {
                 if (token == followRequestToken) followIsLoadingMore = false
             }
