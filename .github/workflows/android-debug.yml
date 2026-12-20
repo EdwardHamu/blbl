@@ -26,6 +26,25 @@ jobs:
           cache: "gradle"
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
+      - name: Restore fixed debug keystore (optional)
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "DEBUG_KEYSTORE_BASE64 not set; Gradle will generate an ephemeral debug.keystore."
+            exit 0
+          fi
+          TARGET_DIR="${ANDROID_USER_HOME:-${HOME}/.android}"
+          mkdir -p "${TARGET_DIR}"
+          printf '%s' "${DEBUG_KEYSTORE_BASE64}" | tr -d '\r\n[:space:]' | base64 -d > "${TARGET_DIR}/debug.keystore"
+          test -s "${TARGET_DIR}/debug.keystore"
+          if [ "${TARGET_DIR}" != "${HOME}/.android" ]; then
+            mkdir -p "${HOME}/.android"
+            cp "${TARGET_DIR}/debug.keystore" "${HOME}/.android/debug.keystore"
+          fi
+          keytool -list -keystore "${TARGET_DIR}/debug.keystore" -storepass android | grep -E 'androiddebugkey|SHA256' || true
+          echo "Restored fixed debug.keystore to ${TARGET_DIR}/debug.keystore"
       - name: Build debug APK
         run: ./gradlew assembleDebug -PversionName=${{ inputs.version_name }} -PversionCode=${{ github.run_number }}
       - name: Upload debug APK to R2 (optional)

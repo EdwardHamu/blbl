@@ -384,7 +384,7 @@ object BiliApi {
 
     suspend fun liveAreas(force: Boolean = false): List<LiveAreaParent> = LiveApi.liveAreas(force = force)
 
-    suspend fun liveRecommend(page: Int = 1): List<LiveRoomCard> = LiveApi.liveRecommend(page = page)
+    suspend fun liveRecommend(page: Int = 1): HasMorePage<LiveRoomCard> = LiveApi.liveRecommend(page = page)
 
     suspend fun liveAreaRooms(
         parentAreaId: Int,

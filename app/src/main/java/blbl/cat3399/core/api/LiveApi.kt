@@ -65,63 +65,51 @@ internal object LiveApi {
         return areas
     }
 
-    suspend fun liveRecommend(page: Int = 1): List<LiveRoomCard> {
-        // This endpoint is public; keep params minimal to avoid extra risk controls.
+    suspend fun liveRecommend(page: Int = 1): BiliApi.HasMorePage<LiveRoomCard> {
         val p = page.coerceAtLeast(1)
-        val listFromIndex = runCatching { liveRecommendFromIndex(page = p) }.getOrNull()
-        if (!listFromIndex.isNullOrEmpty()) return listFromIndex
-        return liveRecommendFromWebMain(page = p)
-    }
-
-    private suspend fun liveRecommendFromIndex(page: Int): List<LiveRoomCard> {
         val url =
             BiliClient.withQuery(
-                "https://api.live.bilibili.com/xlive/web-interface/v1/index/getList",
+                "https://api.live.bilibili.com/xlive/web-interface/v1/index/getListV2",
                 mapOf(
                     "platform" to "web",
-                    "page" to page.coerceAtLeast(1).toString(),
+                    "page" to p.toString(),
+                    "web_location" to "444.7",
                 ),
             )
-        val json = BiliClient.getJson(url)
+        val json =
+            BiliClient.getJson(
+                url,
+                headers =
+                    mapOf(
+                        "Referer" to "https://live.bilibili.com/",
+                        "Origin" to "https://live.bilibili.com",
+                    ),
+            )
         val code = json.optInt("code", 0)
         if (code != 0) {
             val msg = json.optString("message", json.optString("msg", ""))
             throw BiliApiException(apiCode = code, apiMessage = msg)
         }
         val data = json.optJSONObject("data") ?: JSONObject()
-        val roomList = data.optJSONArray("room_list") ?: JSONArray()
-        var picked: JSONArray? = null
-        for (i in 0 until roomList.length()) {
-            val obj = roomList.optJSONObject(i) ?: continue
-            val mi = obj.optJSONObject("module_info") ?: JSONObject()
-            val id = mi.optInt("id", 0)
-            val title = mi.optString("title", "").trim()
-            if (id == 3 || title == "推荐直播") {
-                picked = obj.optJSONArray("list") ?: JSONArray()
-                break
-            }
-        }
-        val list = picked ?: JSONArray()
-        return withContext(Dispatchers.Default) { parseLiveRecommendRooms(list) }
+        return withContext(Dispatchers.Default) { parseLiveRecommendPage(data, p) }
     }
 
-    private suspend fun liveRecommendFromWebMain(page: Int): List<LiveRoomCard> {
-        val url =
-            BiliClient.withQuery(
-                "https://api.live.bilibili.com/xlive/web-interface/v1/webMain/getMoreRecList",
-                buildMap {
-                    put("platform", "web")
-                    put("page", page.coerceAtLeast(1).toString())
-                },
-            )
-        val json = BiliClient.getJson(url)
-        val code = json.optInt("code", 0)
-        if (code != 0) {
-            val msg = json.optString("message", json.optString("msg", ""))
-            throw BiliApiException(apiCode = code, apiMessage = msg)
-        }
-        val list = json.optJSONObject("data")?.optJSONArray("recommend_room_list") ?: JSONArray()
-        return withContext(Dispatchers.Default) { parseLiveRecommendRooms(list) }
+    internal fun parseLiveRecommendPage(data: JSONObject, page: Int): BiliApi.HasMorePage<LiveRoomCard> {
+        // list 是分页推荐流，首页推荐位可能与它重复，仅在首页没有有效房间时兜底。
+        val rooms = parseLiveRecommendRooms(data.optJSONArray("list") ?: JSONArray())
+        val items =
+            if (page == 1 && rooms.isEmpty()) {
+                parseLiveRecommendRooms(data.optJSONArray("recommend_room_list") ?: JSONArray())
+            } else {
+                rooms
+            }
+        val hasMore =
+            when (data.optInt("has_more", -1)) {
+                1 -> true
+                0 -> false
+                else -> data.optBoolean("has_more", items.isNotEmpty())
+            }
+        return BiliApi.HasMorePage(items = items, page = page, hasMore = hasMore, total = 0)
     }
 
     suspend fun liveAreaRooms(

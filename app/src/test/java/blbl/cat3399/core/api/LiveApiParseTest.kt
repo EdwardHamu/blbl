@@ -1,6 +1,9 @@
 package blbl.cat3399.core.api
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotNull
 import org.junit.Test
 
@@ -83,6 +86,57 @@ class LiveApiParseTest {
                 baseUrl = "/live-bvc/682659/live_103128201_64134939_2500.flv?",
             ),
         )
+    }
+
+    @Test
+    fun parseLiveRecommendPage_should_use_paged_list_and_preserve_room_fields() {
+        val data = JSONObject(
+            """
+            {
+              "my_idols": {"list": [{"roomid": 1}]},
+              "recommend_room_list": [{"roomid": 2}, {"roomid": 3}],
+              "list": [
+                {"roomid": 0},
+                {"roomid": 3, "uid": 3747571491146753, "title": "直播", "uname": "主播",
+                 "cover": "cover.jpg", "keyframe": "frame.jpg", "online": 4576,
+                 "area_v2_parent_id": 1, "area_v2_name": "颜值", "status": false},
+                {"roomid": 4}
+              ],
+              "has_more": 1
+            }
+            """.trimIndent(),
+        )
+        val result = LiveApi.parseLiveRecommendPage(data, page = 1)
+        assertTrue(result.hasMore)
+        assertEquals(listOf(3L, 4L), result.items.map { it.roomId })
+        val room = result.items.first()
+        assertEquals(3747571491146753L, room.uid)
+        assertEquals("直播", room.title)
+        assertEquals("主播", room.uname)
+        assertEquals("cover.jpg", room.coverUrl)
+        assertEquals("frame.jpg", room.keyframe)
+        assertEquals(4576L, room.online)
+        assertEquals(1, room.parentAreaId)
+        assertEquals("颜值", room.areaName)
+        assertTrue(room.isLive)
+    }
+
+    @Test
+    fun parseLiveRecommendPage_should_stop_on_nonempty_last_page() {
+        val data = JSONObject("""{"list":[{"roomid":7}],"has_more":0}""")
+        val result = LiveApi.parseLiveRecommendPage(data, page = 2)
+        assertEquals(2, result.page)
+        assertEquals(7L, result.items.single().roomId)
+        assertFalse(result.hasMore)
+    }
+
+    @Test
+    fun parseLiveRecommendPage_should_only_fall_back_to_featured_rooms_on_first_page() {
+        val data = JSONObject("""{"list":[],"recommend_room_list":[{"roomid":5}]}""")
+        assertEquals(5L, LiveApi.parseLiveRecommendPage(data, page = 1).items.single().roomId)
+        val next = LiveApi.parseLiveRecommendPage(data, page = 2)
+        assertTrue(next.items.isEmpty())
+        assertFalse(next.hasMore)
     }
 
     @Test

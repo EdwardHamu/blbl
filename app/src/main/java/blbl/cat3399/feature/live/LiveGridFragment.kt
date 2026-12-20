@@ -210,7 +210,7 @@ class LiveGridFragment : Fragment(), LivePageFocusTarget, RefreshKeyHandler {
 
     private data class FetchedPage(
         val items: List<LiveRoomCard>,
-        val hasMore: Boolean?,
+        val hasMore: Boolean,
     )
 
     private fun loadNextPage(isRefresh: Boolean = false) {
@@ -242,7 +242,10 @@ class LiveGridFragment : Fragment(), LivePageFocusTarget, RefreshKeyHandler {
                                         )
                                     }
                                 }
-                                else -> FetchedPage(items = BiliApi.liveRecommend(page = page), hasMore = null)
+                                else -> {
+                                    val res = BiliApi.liveRecommend(page = page)
+                                    FetchedPage(items = res.items, hasMore = res.hasMore)
+                                }
                             }
                         },
                         reduce = { page, fetched ->
@@ -252,12 +255,7 @@ class LiveGridFragment : Fragment(), LivePageFocusTarget, RefreshKeyHandler {
                                     if (loadedRoomIds.contains(it.roomId)) return@filter false
                                     seen.add(it.roomId)
                                 }
-                            val endReached =
-                                when (source) {
-                                    SRC_FOLLOWING -> fetched.hasMore == false
-                                    SRC_SEARCH -> fetched.hasMore == false
-                                    else -> fetched.items.isEmpty() || (filtered.isEmpty() && page >= 8)
-                                }
+                            val endReached = !fetched.hasMore || (source == SRC_RECOMMEND && filtered.isEmpty() && page >= 8)
                             PagedGridStateMachine.Update(
                                 items = filtered,
                                 nextKey = page + 1,
